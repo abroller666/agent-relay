@@ -68,18 +68,48 @@ pub struct TargetRow {
 
 impl TargetRow {
     /// Where the pane is: "workspace - tab - pane id (pane name)", the name
-    /// only when the pane has one. Long labels are cut.
-    fn place(&self) -> String {
+    /// only when the pane has one. To fit `width` columns the labels are
+    /// cut, the longest first; the pane id never is.
+    fn place(&self, width: usize) -> String {
+        let label = self.label.as_deref();
+        let mut widths = [
+            self.space.width().min(20),
+            self.tab.width().min(12),
+            label.map_or(0, |l| l.width().min(16)),
+        ];
+        let around = " - ".width() * 2 + label.map_or(0, |_| " ()".width());
+        let room = width.saturating_sub(self.pane_id.width() + around);
+        while widths.iter().sum::<usize>() > room {
+            let Some(longest) = widths.iter_mut().max().filter(|w| **w > 1) else {
+                return self.pane_id.clone(); // no room for the labels
+            };
+            *longest -= 1;
+        }
         let mut s = format!(
             "{} - {} - {}",
-            fit(&self.space, 20),
-            fit(&self.tab, 12),
+            fit(&self.space, widths[0]),
+            fit(&self.tab, widths[1]),
             self.pane_id
         );
-        if let Some(label) = &self.label {
-            s.push_str(&format!(" ({})", fit(label, 16)));
+        if let Some(label) = label {
+            s.push_str(&format!(" ({})", fit(label, widths[2])));
         }
         s
+    }
+
+    /// The row with every text safe to print.
+    fn sanitized(self) -> Self {
+        Self {
+            pane_id: sanitize(&self.pane_id),
+            label: self.label.as_deref().map(sanitize),
+            name: sanitize(&self.name),
+            space: sanitize(&self.space),
+            tab: sanitize(&self.tab),
+            agent: sanitize(&self.agent),
+            status: sanitize(&self.status),
+            binding: self.binding,
+            unavailable: self.unavailable.as_deref().map(sanitize),
+        }
     }
 }
 
@@ -251,7 +281,7 @@ impl<'a> Popup<'a> {
             return;
         };
         match self.svc.targets(&source) {
-            Ok(rows) => self.rows = rows,
+            Ok(rows) => self.rows = rows.into_iter().map(TargetRow::sanitized).collect(),
             Err(e) => {
                 self.rows.clear();
                 self.message = Some(Message {
@@ -393,9 +423,9 @@ impl<'a> Popup<'a> {
                     None => {
                         self.message = Some(Message {
                             text: format!(
-                                "cannot send to {}: {}",
-                                row.name,
-                                row.unavailable.as_deref().unwrap_or("not a target")
+                                "cannot send, {}: {}",
+                                row.unavailable.as_deref().unwrap_or("not a target"),
+                                row.name
                             ),
                             error: true,
                         });
@@ -497,7 +527,7 @@ impl<'a> Popup<'a> {
             Screen::Fatal => {
                 lines.push(red(&format!(
                     "agent-relay: {}",
-                    self.message().unwrap_or("")
+                    sanitize(self.message().unwrap_or(""))
                 )));
                 lines.push(dim("press any key to close"));
             }
@@ -540,7 +570,7 @@ impl<'a> Popup<'a> {
 
     fn source_name(&self) -> String {
         match (&self.source_display, &self.state.source) {
-            (Some(name), _) => name.clone(),
+            (Some(name), _) => sanitize(name),
             (None, Some(b)) => b.agent.display_name().into(),
             (None, None) => "?".into(),
         }
@@ -548,7 +578,7 @@ impl<'a> Popup<'a> {
 
     fn target_name(&self) -> String {
         match (&self.target_display, &self.state.target) {
-            (Some(name), Some(_)) => name.clone(),
+            (Some(name), Some(_)) => sanitize(name),
             (_, Some(b)) => b.agent.display_name().into(),
             (_, None) => "(none)".into(),
         }
@@ -623,7 +653,19 @@ impl<'a> Popup<'a> {
         if self.rows.is_empty() {
             lines.push(dim("no other panes run an AI agent"));
         }
-        let places: Vec<String> = self.rows.iter().map(TargetRow::place).collect();
+        // The agent, the state and the ✕ always stay on screen. The reason
+        // does too, unless that leaves too little for where the pane is.
+        const LEAD: usize = 4; // "● 1 "
+        let widest = |f: &dyn Fn(&TargetRow) -> usize| self.rows.iter().map(f).max().unwrap_or(0);
+        let agent_width = widest(&|r| r.agent.width()).clamp(8, 12);
+        let state = 2 + agent_width + 1 + 7;
+        let mark = widest(&|r| r.unavailable.as_ref().map_or(0, |_| "  ✕".width()));
+        let reason = widest(&|r| r.unavailable.as_ref().map_or(0, |u| 1 + u.width()));
+        let place_room = cols
+            .saturating_sub(LEAD + state + mark + reason)
+            .max(cols * 2 / 5)
+            .min(cols.saturating_sub(LEAD + state + mark));
+        let places: Vec<String> = self.rows.iter().map(|r| r.place(place_room)).collect();
         let place_width = places.iter().map(|p| p.width()).max().unwrap_or(0);
         let shown = self.picker.window(self.rows.len(), space);
         for i in shown {
@@ -646,8 +688,9 @@ impl<'a> Popup<'a> {
                 .map(|r| format!("  ✕ {r}"))
                 .unwrap_or_default();
             let text = format!(
-                "{mark} {number} {place}{pad}  {:<8} {:<7}{reason}",
-                row.agent, row.status
+                "{mark} {number} {place}{pad}  {:<agent_width$} {:<7}{reason}",
+                fit(&row.agent, agent_width),
+                fit(&row.status, 7)
             );
             let text = fit(&text, cols);
             lines.push(match (i == self.picker.cursor, row.binding.is_some()) {
@@ -658,7 +701,7 @@ impl<'a> Popup<'a> {
         }
         if let Some(m) = &self.message {
             lines.truncate(rows.saturating_sub(1));
-            lines.push(red(&fit(&m.text, cols)));
+            lines.push(red(&fit(&sanitize(&m.text), cols)));
         }
     }
 
@@ -692,8 +735,8 @@ impl<'a> Popup<'a> {
         // Footer: the message, or the keys.
         let footer = match (&self.message, self.state.screen) {
             (_, Screen::Sending) => yellow("sending…"),
-            (Some(m), _) if m.error => red(&fit(&m.text, cols)),
-            (Some(m), _) => yellow(&fit(&m.text, cols)),
+            (Some(m), _) if m.error => red(&fit(&sanitize(&m.text), cols)),
+            (Some(m), _) => yellow(&fit(&sanitize(&m.text), cols)),
             (None, _) => dim(&fit(
                 "⏎: send  M-⏎: newline  C-o: answers  C-]: target  C-r: reload  Esc/C-g: quit",
                 cols,

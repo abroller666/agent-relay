@@ -11,6 +11,7 @@ use agent_relay::handoff::SendOutcome;
 use agent_relay::model::{AgentKind, AnswerSnapshot, PaneBinding, ResolvedSession, SessionRef};
 use agent_relay::state::{self, PopupState};
 use agent_relay::ui::{Flow, Popup, PopupService, Screen, TargetRow};
+use unicode_width::UnicodeWidthStr;
 
 fn binding(pane: &str, agent: AgentKind, session: &str) -> PaneBinding {
     PaneBinding {
@@ -57,6 +58,8 @@ struct FakeService {
     send_result: RefCell<Result<SendOutcome, HandoffError>>,
     prepares: RefCell<usize>,
     source_name: RefCell<Option<String>>,
+    /// The target list, when not the default one.
+    rows: RefCell<Option<Vec<TargetRow>>>,
 }
 
 impl FakeService {
@@ -68,6 +71,7 @@ impl FakeService {
             send_result: RefCell::new(Ok(SendOutcome::Accepted)),
             prepares: RefCell::new(0),
             source_name: RefCell::new(None),
+            rows: RefCell::new(None),
         }
     }
     fn sent(&self) -> usize {
@@ -104,6 +108,9 @@ impl PopupService for FakeService {
         self.source_name.borrow().clone()
     }
     fn targets(&self, _source: &PaneBinding) -> Result<Vec<TargetRow>, HandoffError> {
+        if let Some(rows) = self.rows.borrow().clone() {
+            return Ok(rows);
+        }
         let row = |pane: &str, agent, ok: bool| TargetRow {
             pane_id: pane.into(),
             label: (pane == "w1:pB").then(|| "worker-a".to_string()),
@@ -113,7 +120,7 @@ impl PopupService for FakeService {
             agent: "codex".into(),
             status: "idle".into(),
             binding: ok.then(|| binding(pane, agent, "01a118e3-a882-7d10-9675-afffb81169d9")),
-            unavailable: (!ok).then(|| "no session yet".to_string()),
+            unavailable: (!ok).then(|| "session unknown (send it one prompt first)".to_string()),
         };
         Ok(vec![
             row("w1:pB", AgentKind::Codex, true),
@@ -405,6 +412,142 @@ fn only_the_target_list_shows_pane_ids() {
     }
     for i in [0, 3, 4] {
         assert!(!screens[i].contains("w1:p"), "{}", screens[i]);
+    }
+}
+
+fn target_row(space: &str, tab: &str, id: &str, label: Option<&str>) -> TargetRow {
+    TargetRow {
+        pane_id: id.into(),
+        label: label.map(str::to_string),
+        name: "Codex /srv/app".into(),
+        space: space.into(),
+        tab: tab.into(),
+        agent: "codex".into(),
+        status: "idle".into(),
+        binding: Some(binding(
+            id,
+            AgentKind::Codex,
+            "01a118e3-a882-7d10-9675-afffb81169d9",
+        )),
+        unavailable: None,
+    }
+}
+
+/// The target list drawn `cols` wide, line by line, header first.
+fn target_list(rows: Vec<TargetRow>, cols: usize) -> Vec<String> {
+    let svc = FakeService::new();
+    *svc.rows.borrow_mut() = Some(rows);
+    let mut p = Popup::new(PopupState::new("op1", Some(source())), &svc);
+    p.load();
+    let screen = plain(&p.render(cols, 12));
+    screen.split("\r\n").map(str::to_string).collect()
+}
+
+#[test]
+fn a_narrow_target_list_keeps_ids_and_states() {
+    let mut blocked = target_row("開発環境東日本支社用", "本番反映作業", "w1:p12", None);
+    blocked.status = "blocked".into();
+    blocked.binding = None;
+    blocked.unavailable = Some("waiting for approval".into());
+    let rows = vec![
+        target_row("開発環境東日本支社用", "本番反映作業", "w1:p11", None),
+        blocked,
+        target_row(
+            "a-long-workspace-name",
+            "a-long-tab-name",
+            "w12:p345",
+            Some("とても長いペイン名です"),
+        ),
+    ];
+    for cols in [40, 48, 60, 72, 80, 120, 200] {
+        let lines = target_list(rows.clone(), cols);
+        for (line, id, state) in [
+            (&lines[1], "w1:p11", "idle"),
+            (&lines[2], "w1:p12", "blocked  ✕"),
+            (&lines[3], "w12:p345", "idle"),
+        ] {
+            assert!(line.contains(id), "{cols}: {line}");
+            assert!(line.contains(state), "{cols}: {line}");
+            assert!(line.width() <= cols, "{cols}: {line}");
+        }
+    }
+}
+
+#[test]
+fn a_long_name_does_not_push_out_the_reasons_of_other_rows() {
+    let mut rows: Vec<TargetRow> = (1..=10)
+        .map(|i| target_row("dev", "api", &format!("w1:p{i}"), None))
+        .collect();
+    rows[1].status = "blocked".into();
+    rows[1].binding = None;
+    rows[1].unavailable = Some("waiting for approval".into());
+    rows.push(target_row(
+        "a-long-workspace-name",
+        "a-long-tab-name",
+        "w2:p1",
+        Some("a-long-pane-name-xyz"),
+    ));
+    for cols in [80, 100, 120] {
+        let line = &target_list(rows.clone(), cols)[2];
+        assert!(line.contains("dev - api - w1:p2 "), "{cols}: {line}");
+        assert!(
+            line.contains("blocked  ✕ waiting for approval"),
+            "{cols}: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_target_shows_the_reason_before_the_name() {
+    let svc = FakeService::new();
+    let mut row = target_row("dev", "api", "w1:p1", None);
+    row.name = "a very long pane name that fills the whole line".into();
+    row.binding = None;
+    row.unavailable = Some("waiting for approval".into());
+    *svc.rows.borrow_mut() = Some(vec![row]);
+    let mut p = Popup::new(PopupState::new("op1", Some(source())), &svc);
+    p.load();
+    p.feed(b"\r");
+    let screen = plain(&p.render(48, 12));
+    let message = screen.split("\r\n").last().unwrap();
+    assert!(message.contains("waiting for approval"), "{message}");
+}
+
+#[test]
+fn names_and_messages_cannot_drive_the_terminal() {
+    const EVIL: &str = "x\x1b[2K\rALT\nZ\u{9b}2J";
+    let svc = FakeService::new();
+    *svc.source_name.borrow_mut() = Some(EVIL.into());
+    let mut row = target_row(EVIL, EVIL, "w1:p1", Some(EVIL));
+    row.name = EVIL.into();
+    row.agent = EVIL.into();
+    row.status = EVIL.into();
+    let mut refused = row.clone();
+    refused.binding = None;
+    refused.unavailable = Some(EVIL.into());
+    *svc.rows.borrow_mut() = Some(vec![row, refused]);
+    *svc.send_result.borrow_mut() = Err(HandoffError::Herdr(EVIL.into()));
+    let mut p = Popup::new(PopupState::new("op1", Some(source())), &svc);
+    p.load();
+    let mut screens = vec![p.render(200, 12)];
+    p.feed(b"2");
+    p.feed(b"\r"); // refused, with a message
+    screens.push(p.render(200, 12));
+    p.feed(b"1");
+    p.feed(b"\r");
+    screens.push(p.render(200, 12)); // editor
+    p.feed(b"\r");
+    screens.push(p.render(200, 12)); // the send failed
+    *svc.send_result.borrow_mut() = Ok(SendOutcome::DeliveryUnknown);
+    p.feed(b"\r");
+    screens.push(p.render(200, 12));
+    for screen in screens {
+        assert!(screen.contains('\u{fffd}'), "{screen:?}");
+        // The popup itself clears with 2J once, and ends lines with \r\n.
+        assert!(!screen.contains("\x1b[2K"), "{screen:?}");
+        assert!(!screen.contains("\rALT"), "{screen:?}");
+        assert!(!screen.contains("ALT\n"), "{screen:?}");
+        assert!(!screen.contains('\u{9b}'), "{screen:?}");
     }
 }
 

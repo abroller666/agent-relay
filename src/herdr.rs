@@ -21,6 +21,9 @@ use crate::session::binding_from_agent;
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Labels only make the target list easier to read: without them it shows
+/// ids, so the popup does not wait for them long.
+const LABEL_TIMEOUT: Duration = Duration::from_secs(1);
 /// `agent.prompt` answers after the text and Enter were written, which for
 /// a long prompt takes a while; Herdr gives up on its side after 5 s.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -212,6 +215,9 @@ impl HerdrClient {
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        // Errors name the pane by its id, which messages do not show.
+        let pane_id = params["target"].as_str().or(params["pane_id"].as_str());
+        let pane_id = pane_id.map(str::to_string);
         let mut req = json!({"id": "agent-relay", "method": method, "params": params}).to_string();
         req.push('\n');
         if req.len() > MAX_REQUEST_BYTES {
@@ -219,10 +225,10 @@ impl HerdrClient {
         }
         let stream = UnixStream::connect(&self.socket_path)
             .map_err(|e| CallError::BeforeWrite(format!("cannot reach Herdr: {e}")))?;
-        let timeout = if method == "agent.prompt" {
-            PROMPT_TIMEOUT
-        } else {
-            TIMEOUT
+        let timeout = match method {
+            "agent.prompt" => PROMPT_TIMEOUT,
+            "workspace.list" | "tab.list" => LABEL_TIMEOUT,
+            _ => TIMEOUT,
         };
         stream.set_read_timeout(Some(timeout)).ok();
         stream.set_write_timeout(Some(timeout)).ok();
@@ -236,9 +242,13 @@ impl HerdrClient {
         let mut resp: Value = serde_json::from_str(&line)
             .map_err(|_| CallError::AfterWrite(format!("{method}: unexpected reply from Herdr")))?;
         if let Some(err) = resp.get("error") {
+            let message = err["message"].as_str().unwrap_or_default();
             return Err(CallError::Rejected {
                 code: err["code"].as_str().unwrap_or_default().to_string(),
-                message: err["message"].as_str().unwrap_or_default().to_string(),
+                message: match pane_id.filter(|id| !id.is_empty()) {
+                    Some(id) => message.replace(&id, "the pane"),
+                    None => message.to_string(),
+                },
             });
         }
         Ok(resp["result"].take())
@@ -273,8 +283,10 @@ impl CallError {
 
 fn rejected(code: &str, message: &str) -> HandoffError {
     match code {
-        "agent_blocked" | "agent_not_ready" => HandoffError::AgentNotReady(message.to_string()),
-        "agent_not_found" | "pane_not_found" => HandoffError::TargetChanged(message.to_string()),
+        "agent_blocked" => HandoffError::AgentNotReady("waiting for approval".into()),
+        "agent_not_ready" => HandoffError::AgentNotReady("not ready for input".into()),
+        "agent_not_found" => HandoffError::TargetChanged("no agent is running in the pane".into()),
+        "pane_not_found" => HandoffError::TargetChanged("the pane is gone".into()),
         _ => HandoffError::Herdr(format!("{code}: {message}")),
     }
 }
@@ -467,6 +479,39 @@ mod tests {
         ));
         let err = HerdrClient::new(&path).prompt("w1:p1", "hi").unwrap_err();
         assert!(matches!(err, HandoffError::AgentNotReady(_)), "{err:?}");
+    }
+
+    #[test]
+    fn rejections_do_not_show_the_pane_id() {
+        for (code, shown) in [
+            ("agent_blocked", "waiting for approval"),
+            ("agent_not_ready", "not ready for input"),
+            ("agent_not_found", "no agent is running in the pane"),
+            ("pane_not_found", "the pane is gone"),
+            ("internal", "internal: agent the pane failed"),
+        ] {
+            let reply = json!({"id": "agent-relay", "error": {
+                "code": code, "message": "agent w1:p1 failed",
+            }});
+            let (_dir, path) = serve_once(Some(format!("{reply}\n").leak()));
+            let err = HerdrClient::new(&path).prompt("w1:p1", "hi").unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains("w1:p1"), "{text}");
+        }
+    }
+
+    #[test]
+    fn labels_are_not_waited_for_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("herdr.sock");
+        // Accepts connections in its backlog, but never answers.
+        let _listener = UnixListener::bind(&path).unwrap();
+        let client = HerdrClient::new(&path.display().to_string());
+        let start = std::time::Instant::now();
+        assert!(client.tab_labels().is_err());
+        assert!(client.workspace_labels().is_err());
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
