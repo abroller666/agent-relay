@@ -369,7 +369,7 @@ fn stale_state_files_are_swept() {
 }
 
 #[test]
-fn screens_do_not_show_pane_ids() {
+fn only_the_target_list_shows_pane_ids() {
     let svc = FakeService::new();
     *svc.source_name.borrow_mut() = Some("Claude Code ~/work".into());
     let mut p = Popup::new(PopupState::new("op1", Some(source())), &svc);
@@ -390,8 +390,18 @@ fn screens_do_not_show_pane_ids() {
     p.feed(b"go");
     p.feed(b"\r");
     screens.push(p.render(120, 20));
-    for screen in screens {
-        assert!(!screen.contains("w1:p"), "{screen}");
+    // Rows of the target list carry the id; its header and message do not.
+    for picker in [plain(&screens[1]), plain(&screens[2])] {
+        for (n, id) in [(1, "w1:pB"), (2, "w1:pC"), (3, "w1:pD")] {
+            assert!(
+                picker.contains(&format!(" {n} {id}  title of ")),
+                "{picker}"
+            );
+        }
+        assert_eq!(picker.matches("w1:p").count(), 3, "{picker}");
+    }
+    for i in [0, 3, 4] {
+        assert!(!screens[i].contains("w1:p"), "{}", screens[i]);
     }
 }
 

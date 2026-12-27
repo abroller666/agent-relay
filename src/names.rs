@@ -1,6 +1,6 @@
 //! How panes are named on screen and in the prompt: the name given in
-//! Herdr, else the agent and the working directory. Never the pane id,
-//! which Herdr does not show.
+//! Herdr, else the agent and the working directory. Never the pane id:
+//! only the target list shows that, in a column of its own.
 
 use crate::herdr::{HerdrApi, PaneSummary};
 use crate::model::{AgentKind, PaneBinding};

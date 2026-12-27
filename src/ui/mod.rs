@@ -604,6 +604,8 @@ impl<'a> Popup<'a> {
             lines.push(dim("no other panes run an AI agent"));
         }
         let many_spaces = self.rows.iter().any(|r| r.space != self.rows[0].space);
+        let id_width = self.rows.iter().map(|r| r.pane_id.width()).max();
+        let id_width = id_width.unwrap_or(0);
         let shown = self.picker.window(self.rows.len(), space);
         for i in shown {
             let row = &self.rows[i];
@@ -632,8 +634,8 @@ impl<'a> Popup<'a> {
                 String::new()
             };
             let text = format!(
-                "{mark} {number} {space}{label}{pad}  {:<8} {:<7}{reason}",
-                row.agent, row.status
+                "{mark} {number} {:<id_width$}  {space}{label}{pad}  {:<8} {:<7}{reason}",
+                row.pane_id, row.agent, row.status
             );
             let text = fit(&text, cols);
             lines.push(match (i == self.picker.cursor, row.binding.is_some()) {
