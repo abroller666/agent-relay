@@ -106,7 +106,8 @@ impl PopupService for FakeService {
     fn targets(&self, _source: &PaneBinding) -> Result<Vec<TargetRow>, HandoffError> {
         let row = |pane: &str, agent, ok: bool| TargetRow {
             pane_id: pane.into(),
-            label: format!("title of {}", &pane[3..]),
+            label: (pane == "w1:pB").then(|| "worker-a".to_string()),
+            tab: "first".into(),
             name: format!("Codex ~/dir-{}", &pane[3..]),
             space: "develop".into(),
             agent: "codex".into(),
@@ -392,11 +393,13 @@ fn only_the_target_list_shows_pane_ids() {
     screens.push(p.render(120, 20));
     // Rows of the target list carry the id; its header and message do not.
     for picker in [plain(&screens[1]), plain(&screens[2])] {
-        for (n, id) in [(1, "w1:pB"), (2, "w1:pC"), (3, "w1:pD")] {
-            assert!(
-                picker.contains(&format!(" {n} {id}  title of ")),
-                "{picker}"
-            );
+        // The pane's name follows only when it has one; columns line up.
+        for row in [
+            " 1 develop - first - w1:pB (worker-a)  codex ",
+            " 2 develop - first - w1:pC             codex ",
+            " 3 develop - first - w1:pD             codex ",
+        ] {
+            assert!(picker.contains(row), "{picker}");
         }
         assert_eq!(picker.matches("w1:p").count(), 3, "{picker}");
     }
@@ -540,6 +543,8 @@ mod live_targets {
             pane_id: id.into(),
             tab_id: tab.into(),
             workspace_id: tab.split(':').next().unwrap().into(),
+            label: (id == "w2:pD").then(|| "worker-d".to_string()),
+            terminal_title_stripped: Some("some title".into()),
             agent: agent.map(str::to_string),
             agent_status: Some("idle".into()),
             cwd: Some(format!("/srv/{}", &id[3..])),
@@ -590,6 +595,12 @@ mod live_targets {
                 ("w2".into(), "review".into()),
             ])
         }
+        fn tab_labels(&self) -> Result<Vec<(String, String)>, HandoffError> {
+            Ok(vec![
+                ("w1:t1".into(), "first".into()),
+                ("w2:t1".into(), "main".into()),
+            ])
+        }
     }
 
     #[test]
@@ -612,8 +623,14 @@ mod live_targets {
         let mut p = Popup::new(PopupState::new("op1", Some(source())), &svc);
         p.load();
         let screen = p.render(120, 20);
-        assert!(screen.contains("review"), "{screen}");
-        assert!(screen.contains("develop"), "{screen}");
+        assert!(screen.contains("develop - first - w1:pB  "), "{screen}");
+        // A tab Herdr did not list is shown by its id.
+        assert!(screen.contains("develop - w1:t2 - w1:pC  "), "{screen}");
+        assert!(
+            screen.contains("review - main - w2:pD (worker-d)"),
+            "{screen}"
+        );
+        assert!(!screen.contains("some title"), "{screen}");
     }
 }
 

@@ -139,6 +139,10 @@ pub trait HerdrApi {
     fn workspace_labels(&self) -> Result<Vec<(String, String)>, HandoffError> {
         Ok(Vec::new())
     }
+    /// (tab id, label) of every tab of every workspace.
+    fn tab_labels(&self) -> Result<Vec<(String, String)>, HandoffError> {
+        Ok(Vec::new())
+    }
     /// The text the pane shows, without colors.
     fn screen_text(&self, _pane_id: &str) -> Result<String, HandoffError> {
         Err(HandoffError::Herdr("the pane's text cannot be read".into()))
@@ -356,16 +360,14 @@ impl HerdrApi for HerdrClient {
         let result = self
             .call("workspace.list", json!({}))
             .map_err(CallError::into_herdr)?;
-        Ok(result["workspaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|w| {
-                let id = w["workspace_id"].as_str()?;
-                let label = w["label"].as_str().filter(|l| !l.trim().is_empty());
-                Some((id.to_string(), label.unwrap_or(id).to_string()))
-            })
-            .collect())
+        Ok(labels(&result["workspaces"], "workspace_id"))
+    }
+
+    fn tab_labels(&self) -> Result<Vec<(String, String)>, HandoffError> {
+        let result = self
+            .call("tab.list", json!({}))
+            .map_err(CallError::into_herdr)?;
+        Ok(labels(&result["tabs"], "tab_id"))
     }
 
     fn layout(&self, pane_id: &str) -> Result<Layout, HandoffError> {
@@ -375,6 +377,21 @@ impl HerdrApi for HerdrClient {
         serde_json::from_value(result["layout"].take())
             .map_err(|e| HandoffError::Herdr(format!("pane.layout: {e}")))
     }
+}
+
+/// (id, label) of each item of a Herdr list; the id stands in for a missing
+/// label.
+fn labels(items: &Value, id_key: &str) -> Vec<(String, String)> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = item[id_key].as_str()?;
+            let label = item["label"].as_str().filter(|l| !l.trim().is_empty());
+            Some((id.to_string(), label.unwrap_or(id).to_string()))
+        })
+        .collect()
 }
 
 /// The socket path with symbolic links resolved, so two spellings of one

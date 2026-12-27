@@ -33,7 +33,7 @@ Other agents Herdr detects are not supported: they are listed as targets with th
 
 1. Focus A and press the key you bound to the plugin.
 2. A popup opens and reads A's last answer from its session transcript.
-3. Pick B from every other pane running an AI agent, in every workspace (A's tab first, then its workspace, then the others; each row shows the pane ID, and the workspace when the list spans several). Panes that cannot receive (busy, waiting for approval, no registered session…) are listed with the reason and cannot be picked.
+3. Pick B from every other pane running an AI agent, in every workspace (A's tab first, then its workspace, then the others; each row reads `workspace - tab - pane ID (pane name)`, the name only when the pane has one). Panes that cannot receive (busy, waiting for approval, no registered session…) are listed with the reason and cannot be picked.
    ↑↓ / `Ctrl+p` `Ctrl+n` / `j` `k` move, `Space` or `1`–`9` pick, `Enter` confirms.
 4. Type the instruction (it may be left empty: then only the label and the answer are sent). `Enter` sends, `Alt+Enter` inserts a line break, `Ctrl+]` picks B again, `Ctrl+o` chooses which answer to send, `Ctrl+r` re-reads the latest answer, `Esc` / `Ctrl+g` / `Ctrl+q` quit (in the target list too).
    Committing IME input or pasting several lines never sends.

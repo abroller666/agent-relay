@@ -49,18 +49,38 @@ pub enum Flow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetRow {
     pub pane_id: String,
-    pub label: String,
+    /// The name given to the pane in Herdr, if any.
+    pub label: Option<String>,
     /// How the pane is named in headers: its Herdr name, else the agent
     /// and working directory.
     pub name: String,
     /// The workspace the pane is in, by its label.
     pub space: String,
+    /// The tab the pane is in, by its label.
+    pub tab: String,
     pub agent: String,
     pub status: String,
     /// Present when the pane can receive the prompt.
     pub binding: Option<PaneBinding>,
     /// Why it cannot, otherwise.
     pub unavailable: Option<String>,
+}
+
+impl TargetRow {
+    /// Where the pane is: "workspace - tab - pane id (pane name)", the name
+    /// only when the pane has one. Long labels are cut.
+    fn place(&self) -> String {
+        let mut s = format!(
+            "{} - {} - {}",
+            fit(&self.space, 20),
+            fit(&self.tab, 12),
+            self.pane_id
+        );
+        if let Some(label) = &self.label {
+            s.push_str(&format!(" ({})", fit(label, 16)));
+        }
+        s
+    }
 }
 
 pub trait PopupService {
@@ -603,9 +623,8 @@ impl<'a> Popup<'a> {
         if self.rows.is_empty() {
             lines.push(dim("no other panes run an AI agent"));
         }
-        let many_spaces = self.rows.iter().any(|r| r.space != self.rows[0].space);
-        let id_width = self.rows.iter().map(|r| r.pane_id.width()).max();
-        let id_width = id_width.unwrap_or(0);
+        let places: Vec<String> = self.rows.iter().map(TargetRow::place).collect();
+        let place_width = places.iter().map(|p| p.width()).max().unwrap_or(0);
         let shown = self.picker.window(self.rows.len(), space);
         for i in shown {
             let row = &self.rows[i];
@@ -619,23 +638,16 @@ impl<'a> Popup<'a> {
             } else {
                 "○"
             };
-            let label = fit(&row.label, 16);
-            let pad = " ".repeat(16usize.saturating_sub(label.width()));
+            let place = &places[i];
+            let pad = " ".repeat(place_width - place.width());
             let reason = row
                 .unavailable
                 .as_deref()
                 .map(|r| format!("  ✕ {r}"))
                 .unwrap_or_default();
-            // The workspace column only when the list spans several.
-            let space = if many_spaces {
-                let s = fit(&row.space, 12);
-                format!("{s}{}  ", " ".repeat(12usize.saturating_sub(s.width())))
-            } else {
-                String::new()
-            };
             let text = format!(
-                "{mark} {number} {:<id_width$}  {space}{label}{pad}  {:<8} {:<7}{reason}",
-                row.pane_id, row.agent, row.status
+                "{mark} {number} {place}{pad}  {:<8} {:<7}{reason}",
+                row.agent, row.status
             );
             let text = fit(&text, cols);
             lines.push(match (i == self.picker.cursor, row.binding.is_some()) {
@@ -936,6 +948,7 @@ impl PopupService for LiveService<'_> {
             .map(|l| l.panes)
             .unwrap_or_default();
         let spaces = self.herdr.workspace_labels().unwrap_or_default();
+        let tabs = self.herdr.tab_labels().unwrap_or_default();
         let source_space = panes
             .iter()
             .find(|p| p.pane_id == source.pane_id)
@@ -977,10 +990,8 @@ impl PopupService for LiveService<'_> {
             .into_iter()
             .map(|(_, p)| {
                 let mut row = self.row(p);
-                row.space = spaces
-                    .iter()
-                    .find(|(id, _)| *id == p.workspace_id)
-                    .map_or_else(|| p.workspace_id.clone(), |(_, label)| label.clone());
+                row.space = label_of(&spaces, &p.workspace_id);
+                row.tab = label_of(&tabs, &p.tab_id);
                 row
             })
             .collect())
@@ -992,9 +1003,15 @@ impl LiveService<'_> {
         let agent = p.agent.clone().unwrap_or_default();
         let mut row = TargetRow {
             pane_id: p.pane_id.clone(),
-            label: pane_label(p),
+            label: p
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string),
             name: summary_name(p),
             space: String::new(),
+            tab: String::new(),
             agent: agent.clone(),
             status: p.agent_status.clone().unwrap_or_default(),
             binding: None,
@@ -1036,14 +1053,12 @@ pub fn unavailable_reason(e: &HandoffError) -> String {
     }
 }
 
-/// The pane's name, else its terminal title, else its working directory.
-fn pane_label(p: &PaneSummary) -> String {
-    [&p.label, &p.terminal_title_stripped]
-        .into_iter()
-        .flatten()
-        .map(|s| s.trim())
-        .find(|s| !s.is_empty())
-        .map_or_else(|| summary_name(p), str::to_string)
+/// `id`'s label in `labels`, else the id itself.
+fn label_of(labels: &[(String, String)], id: &str) -> String {
+    labels
+        .iter()
+        .find(|(known, _)| known == id)
+        .map_or_else(|| id.to_string(), |(_, label)| label.clone())
 }
 
 #[cfg(test)]
